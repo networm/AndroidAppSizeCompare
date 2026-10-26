@@ -1,0 +1,213 @@
+#!/usr/bin/env python
+# -*- coding: UTF-8 -*-
+
+from __future__ import print_function
+
+import os
+import sys
+import tempfile
+import unittest
+import zipfile
+
+_CI_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..'))
+_TOOLS_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), '..'))
+if _CI_ROOT not in sys.path:
+    sys.path.insert(0, _CI_ROOT)
+if _TOOLS_DIR not in sys.path:
+    sys.path.insert(0, _TOOLS_DIR)
+
+from libs import aab_size_diff as diff  # noqa: E402
+from libs.yooasset_manifest import (  # noqa: E402
+    STYLE_BUNDLE_NAME_HASH_NAME,
+    STYLE_HASH_NAME,
+    PackageAsset,
+    PackageBundle,
+    PackageManifest,
+    get_bundle_file_name,
+    serialize_manifest,
+)
+
+
+def _hash(seed):
+    return '{0:032x}'.format(int(seed))[-32:]
+
+
+def _bundle(name, seed, size, tags, style):
+    file_hash = _hash(seed)
+    return PackageBundle(
+        bundle_name=name,
+        unity_crc=1,
+        file_hash=file_hash,
+        file_crc=2,
+        file_size=size,
+        encrypted=False,
+        tags=tags,
+        dependent_bundle_ids=(),
+        file_name=get_bundle_file_name(style, name, file_hash),
+    )
+
+
+def _manifest(style, version, configs_size):
+    manifest = PackageManifest()
+    manifest.enable_addressable = True
+    manifest.output_name_style = style
+    manifest.build_bundle_type = 2
+    manifest.build_pipeline = 'ScriptableBuildPipeline'
+    manifest.package_name = 'DefaultPackage'
+    manifest.package_version = version
+    manifest.bundles = [
+        _bundle('defaultpackage_configs.bundle', 11, configs_size, ('builtin',), style),
+        _bundle('defaultpackage_fonts.bundle', 22, 50, ('builtin',), style),
+    ]
+    manifest.assets = [
+        PackageAsset('cfg', 'Assets/GameMain/Configs/ABTest.json', '', 0, (), ('builtin',)),
+    ]
+    return manifest
+
+
+def _write_zip(path, files):
+    with zipfile.ZipFile(path, 'w', compression=zipfile.ZIP_DEFLATED) as archive:
+        for name, data in files.items():
+            archive.writestr(name, data)
+
+
+def _write_aab(path, manifest, extra=None):
+    payload = serialize_manifest(manifest)
+    files = {
+        'base/assets/bin/Data/data.unity3d': b'unity-data-xxxxxxxx',
+        'base/assets/yoo/{0}/{0}.version'.format(manifest.package_name):
+            manifest.package_version.encode('utf-8'),
+        'base/assets/yoo/{0}/{0}_{1}.bytes'.format(
+            manifest.package_name, manifest.package_version): payload,
+    }
+    root = 'base/assets/yoo/{0}/'.format(manifest.package_name)
+    for bundle in manifest.bundles:
+        files[root + bundle.file_name] = ('body-' + bundle.bundle_name).encode('utf-8')
+    files.update(extra or {})
+    _write_zip(path, files)
+
+
+class FormatTests(unittest.TestCase):
+    def test_format_size_and_diff(self):
+        self.assertEqual(diff.format_size(0), '0 B')
+        self.assertEqual(diff.format_size(512), '512 B')
+        self.assertTrue(diff.format_size(2048).endswith('KB'))
+        self.assertEqual(diff.format_diff(0), '0 B')
+        self.assertTrue(diff.format_diff(100).startswith('+'))
+        self.assertTrue(diff.format_diff(-100).startswith('-'))
+
+
+class DirectoryRollupTests(unittest.TestCase):
+    def test_directory_sums_and_file_status(self):
+        with tempfile.TemporaryDirectory() as temp:
+            old_zip = os.path.join(temp, 'old.zip')
+            new_zip = os.path.join(temp, 'new.zip')
+            _write_zip(old_zip, {
+                'base/keep.bin': b'12345',
+                'base/gone.bin': b'xxxx',
+                'base/dir/a.bin': b'aa',
+            })
+            _write_zip(new_zip, {
+                'base/keep.bin': b'12345678',
+                'base/new.bin': b'yyyyyy',
+                'base/dir/a.bin': b'aa',
+            })
+            root, summary = diff.compare_archives(old_zip, new_zip, remap_yoo=False)
+            self.assertEqual(root.old.raw, 5 + 4 + 2)
+            self.assertEqual(root.new.raw, 8 + 6 + 2)
+            self.assertEqual(summary.added, 1)
+            self.assertEqual(summary.removed, 1)
+            self.assertEqual(summary.increased, 1)
+            self.assertEqual(summary.unchanged, 1)
+            base = root.children['base']
+            self.assertEqual(base.old.raw, root.old.raw)
+            self.assertEqual(base.new.raw, root.new.raw)
+            keep = base.children['keep.bin']
+            self.assertEqual(keep.status(), diff.STATUS_INCREASED)
+            self.assertEqual(base.children['gone.bin'].status(), diff.STATUS_REMOVED)
+            self.assertEqual(base.children['new.bin'].status(), diff.STATUS_ADDED)
+            self.assertEqual(base.children['dir'].old.raw, 2)
+            self.assertEqual(base.children['dir'].new.raw, 2)
+
+    def test_compressed_size_differs_from_raw(self):
+        with tempfile.TemporaryDirectory() as temp:
+            old_zip = os.path.join(temp, 'old.zip')
+            new_zip = os.path.join(temp, 'new.zip')
+            payload = b'a' * 2048
+            _write_zip(old_zip, {'file.bin': payload})
+            _write_zip(new_zip, {'file.bin': payload + b'bbbb'})
+            root, summary = diff.compare_archives(old_zip, new_zip, remap_yoo=False)
+            node = root.children['file.bin']
+            self.assertEqual(node.old.raw, len(payload))
+            self.assertLess(node.old.compressed, node.old.raw)
+            self.assertEqual(summary.new.raw - summary.old.raw, 4)
+            compressed_summary = diff.make_summary(root, diff.SIZE_COMPRESSED)
+            self.assertEqual(compressed_summary.increased, 1)
+            self.assertNotEqual(node.delta(diff.SIZE_COMPRESSED), node.delta(diff.SIZE_RAW))
+
+
+class YooRemapTests(unittest.TestCase):
+    def test_hash_name_aligns_to_bundle_name(self):
+        with tempfile.TemporaryDirectory() as temp:
+            old_aab = os.path.join(temp, 'old.aab')
+            new_aab = os.path.join(temp, 'new.aab')
+            _write_aab(old_aab, _manifest(STYLE_HASH_NAME, '2026-01-01-00-00-00', 100))
+            _write_aab(new_aab, _manifest(STYLE_BUNDLE_NAME_HASH_NAME, '2026-02-02-00-00-00', 120))
+            raw_root, raw_summary = diff.compare_archives(old_aab, new_aab, remap_yoo=False)
+            yoo_dir = raw_root.children['base'].children['assets'].children['yoo'].children['DefaultPackage']
+            raw_names = set(yoo_dir.children)
+            self.assertFalse(raw_summary.yoo_remapped)
+            self.assertNotIn('defaultpackage_configs.bundle', raw_names)
+            self.assertTrue(any(name.endswith('.bundle') and name.startswith('0') for name in raw_names))
+            self.assertGreater(raw_summary.added, 0)
+            self.assertGreater(raw_summary.removed, 0)
+
+            mapped_root, mapped_summary = diff.compare_archives(old_aab, new_aab, remap_yoo=True)
+            self.assertTrue(mapped_summary.yoo_remapped)
+            mapped_dir = mapped_root.children['base'].children['assets'].children['yoo'].children['DefaultPackage']
+            self.assertIn('defaultpackage_configs.bundle', mapped_dir.children)
+            self.assertIn('defaultpackage_fonts.bundle', mapped_dir.children)
+            configs = mapped_dir.children['defaultpackage_configs.bundle']
+            self.assertTrue(configs.in_old and configs.in_new)
+            self.assertEqual(configs.status(), diff.STATUS_UNCHANGED)
+            self.assertEqual(
+                mapped_dir.old.raw,
+                sum(child.old.raw for child in mapped_dir.children.values()))
+
+    def test_visible_filter_hides_unchanged_files(self):
+        with tempfile.TemporaryDirectory() as temp:
+            old_zip = os.path.join(temp, 'old.zip')
+            new_zip = os.path.join(temp, 'new.zip')
+            _write_zip(old_zip, {'keep.bin': b'aa', 'old.bin': b'bb'})
+            _write_zip(new_zip, {'keep.bin': b'aa', 'new.bin': b'cc'})
+            root, _summary = diff.compare_archives(old_zip, new_zip, remap_yoo=False)
+            visible = [node.path for node in diff.iter_visible(root, diff_only=True)]
+            self.assertIn('old.bin', visible)
+            self.assertIn('new.bin', visible)
+            self.assertNotIn('keep.bin', visible)
+            added_only = [node.path for node in diff.iter_visible(root, status_filter=diff.STATUS_ADDED)]
+            self.assertEqual(added_only, ['new.bin'])
+            rows = diff.flatten_rows(root, diff_only=True)
+            paths = [row['Path'] for row in rows]
+            self.assertIn('old.bin', paths)
+            self.assertNotIn('keep.bin', paths)
+
+    def test_remap_failure_keeps_original_paths(self):
+        with tempfile.TemporaryDirectory() as temp:
+            old_zip = os.path.join(temp, 'old.zip')
+            new_zip = os.path.join(temp, 'new.zip')
+            _write_zip(old_zip, {'plain.bin': b'aa'})
+            _write_zip(new_zip, {'plain.bin': b'bbbb'})
+            root, summary = diff.compare_archives(old_zip, new_zip, remap_yoo=True)
+            self.assertFalse(summary.yoo_remapped)
+            self.assertTrue(summary.yoo_error)
+            self.assertIn('plain.bin', root.children)
+            self.assertEqual(root.children['plain.bin'].status(), diff.STATUS_INCREASED)
+
+    def test_missing_archive_raises(self):
+        with self.assertRaises(diff.ArchiveError):
+            diff.list_zip_entries(os.path.join('no-such-dir', 'missing.aab'))
+
+
+if __name__ == '__main__':
+    unittest.main()
