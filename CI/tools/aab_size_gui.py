@@ -1,0 +1,328 @@
+#!/usr/bin/env python
+# -*- coding: UTF-8 -*-
+"""Compare two AAB/APK zip sizes in a Treeview, using only the Python standard library."""
+
+from __future__ import print_function
+
+import csv
+import os
+import sys
+import tkinter as tk
+from tkinter import filedialog, messagebox, ttk
+
+_CI_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), '..'))
+if _CI_ROOT not in sys.path:
+    sys.path.insert(0, _CI_ROOT)
+
+from libs import aab_size_diff as diff  # noqa: E402
+
+STATUS_LABELS = (
+    ('all', '全部'),
+    (diff.STATUS_ADDED, '新增'),
+    (diff.STATUS_REMOVED, '删除'),
+    (diff.STATUS_INCREASED, '变大'),
+    (diff.STATUS_DECREASED, '变小'),
+    (diff.STATUS_UNCHANGED, '未变'),
+)
+
+
+class AabSizeApp(object):
+    def __init__(self, root):
+        self.root = root
+        self.root.title('AAB 体积对比')
+        self.root.geometry('1100x720')
+        self.root.minsize(860, 520)
+
+        self.old_path = tk.StringVar()
+        self.new_path = tk.StringVar()
+        self.remap_yoo = tk.BooleanVar(value=True)
+        self.size_mode = tk.StringVar(value=diff.SIZE_RAW)
+        self.diff_only = tk.BooleanVar(value=True)
+        self.query = tk.StringVar()
+        self.summary_text = tk.StringVar(value='选择两个 AAB/APK 后点击「比较」。')
+        self.count_text = tk.StringVar(value='')
+        self.status_text = tk.StringVar(value='')
+
+        self.tree_root = None
+        self.summary = None
+        self._yoo_meta = (False, '')
+        self.sort_column = 'name'
+        self.sort_reverse = False
+        self._open_ids = set()
+
+        self._build()
+        self._bind()
+
+    def _build(self):
+        pad = {'padx': 8, 'pady': 4}
+        top = ttk.Frame(self.root)
+        top.pack(fill='x', **pad)
+
+        self._path_row(top, '旧 AAB', self.old_path, 0)
+        self._path_row(top, '新 AAB', self.new_path, 1)
+
+        opts = ttk.Frame(self.root)
+        opts.pack(fill='x', **pad)
+        ttk.Checkbutton(opts, text='还原 YooAsset BundleName', variable=self.remap_yoo).pack(side='left')
+        ttk.Radiobutton(opts, text='原始大小', value=diff.SIZE_RAW, variable=self.size_mode,
+                        command=self._refresh_tree).pack(side='left', padx=(16, 0))
+        ttk.Radiobutton(opts, text='压缩大小', value=diff.SIZE_COMPRESSED, variable=self.size_mode,
+                        command=self._refresh_tree).pack(side='left', padx=(8, 0))
+
+        filters = ttk.Frame(self.root)
+        filters.pack(fill='x', **pad)
+        ttk.Checkbutton(filters, text='只看差异', variable=self.diff_only,
+                        command=self._refresh_tree).pack(side='left')
+        ttk.Label(filters, text='筛选').pack(side='left', padx=(12, 4))
+        combo = ttk.Combobox(
+            filters, width=8, state='readonly',
+            values=[label for _key, label in STATUS_LABELS])
+        combo.current(0)
+        combo.pack(side='left')
+        combo.bind('<<ComboboxSelected>>', lambda _event: self._refresh_tree())
+        self._status_combo = combo
+        ttk.Label(filters, text='搜索').pack(side='left', padx=(12, 4))
+        search = ttk.Entry(filters, textvariable=self.query, width=24)
+        search.pack(side='left')
+        search.bind('<KeyRelease>', lambda _event: self._refresh_tree())
+        ttk.Button(filters, text='比较', command=self.compare).pack(side='right')
+        ttk.Button(filters, text='导出 CSV', command=self.export_csv).pack(side='right', padx=(0, 8))
+
+        summary = ttk.Frame(self.root)
+        summary.pack(fill='x', **pad)
+        ttk.Label(summary, textvariable=self.summary_text, font=('Segoe UI', 11, 'bold')).pack(anchor='w')
+        ttk.Label(summary, textvariable=self.count_text).pack(anchor='w')
+
+        table = ttk.Frame(self.root)
+        table.pack(fill='both', expand=True, padx=8, pady=(0, 4))
+        columns = ('old', 'new', 'diff')
+        self.tree = ttk.Treeview(table, columns=columns, show='tree headings', selectmode='browse')
+        self.tree.heading('#0', text='名称', command=lambda: self._sort_by('name'))
+        self.tree.heading('old', text='旧大小', command=lambda: self._sort_by('old'))
+        self.tree.heading('new', text='新大小', command=lambda: self._sort_by('new'))
+        self.tree.heading('diff', text='差值', command=lambda: self._sort_by('diff'))
+        self.tree.column('#0', width=420, anchor='w')
+        self.tree.column('old', width=140, anchor='e')
+        self.tree.column('new', width=140, anchor='e')
+        self.tree.column('diff', width=140, anchor='e')
+        yscroll = ttk.Scrollbar(table, orient='vertical', command=self.tree.yview)
+        xscroll = ttk.Scrollbar(table, orient='horizontal', command=self.tree.xview)
+        self.tree.configure(yscrollcommand=yscroll.set, xscrollcommand=xscroll.set)
+        self.tree.grid(row=0, column=0, sticky='nsew')
+        yscroll.grid(row=0, column=1, sticky='ns')
+        xscroll.grid(row=1, column=0, sticky='ew')
+        table.rowconfigure(0, weight=1)
+        table.columnconfigure(0, weight=1)
+
+        self.tree.tag_configure(diff.STATUS_ADDED, foreground='#0a7a28')
+        self.tree.tag_configure(diff.STATUS_REMOVED, foreground='#c62828')
+        self.tree.tag_configure(diff.STATUS_INCREASED, foreground='#c05600')
+        self.tree.tag_configure(diff.STATUS_DECREASED, foreground='#1565c0')
+
+        ttk.Label(self.root, textvariable=self.status_text, anchor='w').pack(fill='x', padx=8, pady=(0, 6))
+
+    def _path_row(self, parent, label, variable, row):
+        ttk.Label(parent, text=label, width=8).grid(row=row, column=0, sticky='w')
+        entry = ttk.Entry(parent, textvariable=variable)
+        entry.grid(row=row, column=1, sticky='ew', padx=4)
+        ttk.Button(parent, text='浏览', command=lambda: self._browse(variable)).grid(row=row, column=2)
+        parent.columnconfigure(1, weight=1)
+
+    def _bind(self):
+        self.root.bind('<Return>', lambda _event: self.compare())
+        self.tree.bind('<<TreeviewOpen>>', self._on_open)
+        self.tree.bind('<<TreeviewClose>>', self._on_close)
+
+    def _browse(self, variable):
+        initial = os.path.dirname(variable.get()) if variable.get() else ''
+        path = filedialog.askopenfilename(
+            title='选择 AAB / APK / zip',
+            initialdir=initial or os.getcwd(),
+            filetypes=(
+                ('Android App Bundle', '*.aab'),
+                ('Android Package', '*.apk'),
+                ('Zip', '*.zip'),
+                ('All files', '*.*'),
+            ))
+        if path:
+            variable.set(os.path.normpath(path))
+
+    def _status_filter_key(self):
+        label = self._status_combo.get()
+        for key, text in STATUS_LABELS:
+            if text == label:
+                return key
+        return 'all'
+
+    def _filter_args(self):
+        return {
+            'diff_only': self.diff_only.get(),
+            'status_filter': self._status_filter_key(),
+            'query': (self.query.get() or '').strip(),
+            'size_mode': self.size_mode.get() or diff.SIZE_RAW,
+        }
+
+    def _update_summary(self):
+        summary = self.summary
+        if summary is None:
+            return
+        mode = self.size_mode.get()
+        old_size = summary.old.value(mode)
+        new_size = summary.new.value(mode)
+        delta = new_size - old_size
+        self.summary_text.set('旧 {0}    新 {1}    差异 {2}'.format(
+            diff.format_size(old_size), diff.format_size(new_size), diff.format_diff(delta)))
+        self.count_text.set(
+            '新增 {0}    删除 {1}    变大 {2}    变小 {3}    未变 {4}    文件 {5} → {6}'.format(
+                summary.added, summary.removed, summary.increased, summary.decreased,
+                summary.unchanged, summary.file_count_old, summary.file_count_new))
+
+    def _sort_by(self, column):
+        if self.sort_column == column:
+            self.sort_reverse = not self.sort_reverse
+        else:
+            self.sort_column = column
+            self.sort_reverse = column != 'name'
+        if self.tree_root is not None:
+            diff.sort_children(self.tree_root, column, self.sort_reverse, self.size_mode.get())
+        self._refresh_tree()
+
+    def _on_open(self, event):
+        iid = self.tree.focus()
+        if iid:
+            self._open_ids.add(iid)
+
+    def _on_close(self, event):
+        iid = self.tree.focus()
+        if not iid:
+            return
+        prefix = iid + '/'
+        self._open_ids = set(
+            item for item in self._open_ids
+            if item != iid and not item.startswith(prefix))
+
+    def _refresh_tree(self, expand_first=False):
+        if self.tree_root is None:
+            return
+        filters = self._filter_args()
+        yoo_meta = getattr(self, '_yoo_meta', (False, ''))
+        self.summary = diff.make_summary(self.tree_root, filters['size_mode'])
+        self.summary.yoo_remapped = yoo_meta[0]
+        self.summary.yoo_error = yoo_meta[1]
+        self._update_summary()
+
+        previous_open = set(self._open_ids)
+        for item in self.tree.get_children(''):
+            self.tree.delete(item)
+        for child in self.tree_root.children.values():
+            self._insert_node('', child, filters)
+        if expand_first:
+            for iid in self.tree.get_children(''):
+                self.tree.item(iid, open=True)
+                self._open_ids.add(iid)
+        else:
+            restored = set()
+            for iid in previous_open:
+                if not self.tree.exists(iid):
+                    continue
+                parts = iid.split('/')
+                for index in range(1, len(parts) + 1):
+                    path = '/'.join(parts[:index])
+                    if self.tree.exists(path):
+                        self.tree.item(path, open=True)
+                        restored.add(path)
+            self._open_ids = restored
+
+    def _insert_node(self, parent, node, filters):
+        if not diff.node_visible(node, **filters):
+            return
+        mode = filters['size_mode']
+        label = node.name + '/' if node.is_dir else node.name
+        values = (
+            diff.format_size(node.old.value(mode)),
+            diff.format_size(node.new.value(mode)),
+            diff.format_diff(node.delta(mode)),
+        )
+        self.tree.insert(
+            parent, 'end', iid=node.path, text=label, values=values,
+            tags=(node.status(mode),))
+        if node.is_dir:
+            child_filters = dict(filters)
+            if diff._query_hit(node, filters['query']):
+                child_filters['query'] = ''
+            for child in node.children.values():
+                self._insert_node(node.path, child, child_filters)
+
+    def export_csv(self):
+        if self.tree_root is None:
+            messagebox.showwarning('AAB 体积对比', '请先比较两个 AAB。')
+            return
+        path = filedialog.asksaveasfilename(
+            title='导出 CSV',
+            defaultextension='.csv',
+            filetypes=(('CSV', '*.csv'), ('All files', '*.*')))
+        if not path:
+            return
+        rows = diff.flatten_rows(self.tree_root, **self._filter_args())
+        fieldnames = [
+            'Path', 'Type', 'Status', 'OldRaw', 'NewRaw', 'DeltaRaw',
+            'OldCompressed', 'NewCompressed', 'DeltaCompressed',
+        ]
+        with open(path, 'w', encoding='utf-8-sig', newline='') as handle:
+            writer = csv.DictWriter(handle, fieldnames=fieldnames)
+            writer.writeheader()
+            for row in rows:
+                writer.writerow(row)
+        self.status_text.set('已导出 {0}'.format(path))
+
+    def compare(self):
+        old_path = self.old_path.get().strip()
+        new_path = self.new_path.get().strip()
+        if not old_path or not new_path:
+            messagebox.showwarning('AAB 体积对比', '请先选择旧 AAB 和新 AAB。')
+            return
+        self.status_text.set('正在比较...')
+        self.root.update_idletasks()
+        try:
+            root, summary = diff.compare_archives(
+                old_path, new_path, remap_yoo=self.remap_yoo.get(),
+                size_mode=self.size_mode.get())
+        except (diff.ArchiveError, OSError) as exc:
+            self.status_text.set('')
+            messagebox.showerror('AAB 体积对比', str(exc))
+            return
+        self.tree_root = root
+        self.summary = summary
+        self._yoo_meta = (summary.yoo_remapped, summary.yoo_error)
+        self.sort_column = 'name'
+        self.sort_reverse = False
+        self._open_ids = set()
+        self._update_summary()
+        self._refresh_tree(expand_first=True)
+        note = ''
+        if self.remap_yoo.get():
+            if summary.yoo_remapped:
+                note = '已还原 YooAsset BundleName。'
+            elif summary.yoo_error:
+                note = 'YooAsset 还原失败，已按原始路径对比：{0}'.format(summary.yoo_error)
+        self.status_text.set(note)
+
+
+def main(argv=None):
+    argv = list(sys.argv[1:] if argv is None else argv)
+    app_root = tk.Tk()
+    try:
+        app_root.call('tk', 'scaling', 1.2)
+    except tk.TclError:
+        pass
+    app = AabSizeApp(app_root)
+    if len(argv) >= 2:
+        app.old_path.set(os.path.abspath(argv[0]))
+        app.new_path.set(os.path.abspath(argv[1]))
+        app_root.after(200, app.compare)
+    app_root.mainloop()
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())
