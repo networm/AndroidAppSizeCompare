@@ -10,9 +10,9 @@ import sys
 import tkinter as tk
 from tkinter import filedialog, font as tkfont, messagebox, ttk
 
-_CI_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), '..'))
-if _CI_ROOT not in sys.path:
-    sys.path.insert(0, _CI_ROOT)
+_ROOT = os.path.dirname(os.path.abspath(__file__))
+if _ROOT not in sys.path:
+    sys.path.insert(0, _ROOT)
 
 from libs import aab_size_diff as diff  # noqa: E402
 
@@ -124,7 +124,10 @@ class AndroidAppSizeCompare(object):
         for column in ('old', 'new', 'diff'):
             self.tree.column(column, width=size_width, minwidth=size_width, anchor='e', stretch=False)
         for column, tree_id, _title in HEADINGS:
-            self.tree.heading(tree_id, command=lambda col=column: self._sort_by(col))
+            self.tree.heading(
+                tree_id,
+                anchor='w' if column == 'name' else 'e',
+                command=lambda col=column: self._sort_by(col))
         self._update_headings()
         yscroll = ttk.Scrollbar(table, orient='vertical', command=self.tree.yview)
         xscroll = ttk.Scrollbar(table, orient='horizontal', command=self.tree.xview)
@@ -149,7 +152,10 @@ class AndroidAppSizeCompare(object):
             marker = ''
             if self.sort_column == column:
                 marker = ' ' + (SORT_DESC if self.sort_reverse else SORT_ASC)
-            self.tree.heading(tree_id, text=title + marker)
+            self.tree.heading(
+                tree_id,
+                text=title + marker,
+                anchor='w' if column == 'name' else 'e')
 
     def _theme_bg(self):
         color = ttk.Style().lookup('TFrame', 'background')

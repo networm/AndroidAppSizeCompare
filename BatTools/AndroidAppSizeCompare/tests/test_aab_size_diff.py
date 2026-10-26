@@ -9,12 +9,9 @@ import tempfile
 import unittest
 import zipfile
 
-_CI_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..'))
-_TOOLS_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), '..'))
-if _CI_ROOT not in sys.path:
-    sys.path.insert(0, _CI_ROOT)
-if _TOOLS_DIR not in sys.path:
-    sys.path.insert(0, _TOOLS_DIR)
+_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), '..'))
+if _ROOT not in sys.path:
+    sys.path.insert(0, _ROOT)
 
 from libs import aab_size_diff as diff  # noqa: E402
 from libs.yooasset_manifest import (  # noqa: E402

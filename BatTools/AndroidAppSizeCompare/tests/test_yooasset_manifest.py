@@ -10,12 +10,9 @@ import tempfile
 import unittest
 import zipfile
 
-_CI_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..'))
-_TOOLS_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), '..'))
-if _CI_ROOT not in sys.path:
-    sys.path.insert(0, _CI_ROOT)
-if _TOOLS_DIR not in sys.path:
-    sys.path.insert(0, _TOOLS_DIR)
+_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), '..'))
+if _ROOT not in sys.path:
+    sys.path.insert(0, _ROOT)
 
 from libs.yooasset_manifest import (  # noqa: E402
     FILE_MAGIC,
@@ -34,7 +31,7 @@ from libs.yooasset_manifest import (  # noqa: E402
 import yooasset_unpack  # noqa: E402
 
 WINDOWS_ARTIFACTS = os.path.abspath(os.path.join(
-    _CI_ROOT, '..', '..', 'Artifacts', 'AssetBundles', 'Full', 'Windows'))
+    _ROOT, '..', '..', '..', 'Artifacts', 'AssetBundles', 'Full', 'Windows'))
 WINDOWS_BYTES = os.path.join(
     WINDOWS_ARTIFACTS, 'DefaultPackage_2026-08-24-18-43-42.bytes')
 WINDOWS_REPORT = os.path.join(
