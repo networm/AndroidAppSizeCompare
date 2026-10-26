@@ -2,7 +2,7 @@
 setlocal EnableExtensions
 cd /d "%~dp0"
 
-set "GUI=%~dp0aab_size_gui.py"
+set "GUI=%~dp0AndroidAppSizeCompare.py"
 if not exist "%GUI%" (
   echo Missing %GUI%
   pause

@@ -1,6 +1,6 @@
 #!/usr/bin/env python
 # -*- coding: UTF-8 -*-
-"""Compare two AAB/APK zip sizes in a Treeview, using only the Python standard library."""
+"""Compare two APK/AAB zip sizes in a Treeview, using only the Python standard library."""
 
 from __future__ import print_function
 
@@ -8,13 +8,24 @@ import csv
 import os
 import sys
 import tkinter as tk
-from tkinter import filedialog, messagebox, ttk
+from tkinter import filedialog, font as tkfont, messagebox, ttk
 
 _CI_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), '..'))
 if _CI_ROOT not in sys.path:
     sys.path.insert(0, _CI_ROOT)
 
 from libs import aab_size_diff as diff  # noqa: E402
+
+APP_TITLE = 'AndroidAppSizeCompare'
+SIZE_COLUMN_CHARS = 16
+SORT_ASC = '\u25b2'
+SORT_DESC = '\u25bc'
+HEADINGS = (
+    ('name', '#0', '名称'),
+    ('old', 'old', '旧大小'),
+    ('new', 'new', '新大小'),
+    ('diff', 'diff', '差值'),
+)
 
 STATUS_LABELS = (
     ('all', '全部'),
@@ -33,10 +44,10 @@ STATUS_COLORS = {
 }
 
 
-class AabSizeApp(object):
+class AndroidAppSizeCompare(object):
     def __init__(self, root):
         self.root = root
-        self.root.title('AAB 体积对比')
+        self.root.title(APP_TITLE)
         self.root.geometry('1100x720')
         self.root.minsize(860, 520)
 
@@ -46,7 +57,7 @@ class AabSizeApp(object):
         self.size_mode = tk.StringVar(value=diff.SIZE_RAW)
         self.diff_only = tk.BooleanVar(value=True)
         self.query = tk.StringVar()
-        self.summary_text = tk.StringVar(value='选择两个 AAB/APK 后点击「比较」。')
+        self.summary_text = tk.StringVar(value='选择两个 APK/AAB 后点击「比较」。')
         self.status_text = tk.StringVar(value='')
 
         self.tree_root = None
@@ -64,8 +75,11 @@ class AabSizeApp(object):
         top = ttk.Frame(self.root)
         top.pack(fill='x', **pad)
 
-        self._path_row(top, '旧 AAB', self.old_path, 0)
-        self._path_row(top, '新 AAB', self.new_path, 1)
+        self._path_row(top, '旧包', self.old_path, 0)
+        self._path_row(top, '新包', self.new_path, 1)
+        ttk.Button(top, text='交换', command=self._swap_paths).grid(
+            row=0, column=3, rowspan=2, padx=(8, 0), sticky='ns')
+        top.columnconfigure(1, weight=1)
 
         opts = ttk.Frame(self.root)
         opts.pack(fill='x', **pad)
@@ -105,14 +119,13 @@ class AabSizeApp(object):
         table.pack(fill='both', expand=True, padx=8, pady=(0, 4))
         columns = ('old', 'new', 'diff')
         self.tree = ttk.Treeview(table, columns=columns, show='tree headings', selectmode='browse')
-        self.tree.heading('#0', text='名称', command=lambda: self._sort_by('name'))
-        self.tree.heading('old', text='旧大小', command=lambda: self._sort_by('old'))
-        self.tree.heading('new', text='新大小', command=lambda: self._sort_by('new'))
-        self.tree.heading('diff', text='差值', command=lambda: self._sort_by('diff'))
-        self.tree.column('#0', width=420, anchor='w')
-        self.tree.column('old', width=140, anchor='e')
-        self.tree.column('new', width=140, anchor='e')
-        self.tree.column('diff', width=140, anchor='e')
+        size_width = self._size_column_width()
+        self.tree.column('#0', width=420, anchor='w', stretch=True)
+        for column in ('old', 'new', 'diff'):
+            self.tree.column(column, width=size_width, minwidth=size_width, anchor='e', stretch=False)
+        for column, tree_id, _title in HEADINGS:
+            self.tree.heading(tree_id, command=lambda col=column: self._sort_by(col))
+        self._update_headings()
         yscroll = ttk.Scrollbar(table, orient='vertical', command=self.tree.yview)
         xscroll = ttk.Scrollbar(table, orient='horizontal', command=self.tree.xview)
         self.tree.configure(yscrollcommand=yscroll.set, xscrollcommand=xscroll.set)
@@ -126,6 +139,17 @@ class AabSizeApp(object):
             self.tree.tag_configure(status, foreground=color)
 
         ttk.Label(self.root, textvariable=self.status_text, anchor='w').pack(fill='x', padx=8, pady=(0, 6))
+
+    def _size_column_width(self):
+        heading_font = tkfont.nametofont('TkHeadingFont')
+        return heading_font.measure('0' * SIZE_COLUMN_CHARS)
+
+    def _update_headings(self):
+        for column, tree_id, title in HEADINGS:
+            marker = ''
+            if self.sort_column == column:
+                marker = ' ' + (SORT_DESC if self.sort_reverse else SORT_ASC)
+            self.tree.heading(tree_id, text=title + marker)
 
     def _theme_bg(self):
         color = ttk.Style().lookup('TFrame', 'background')
@@ -152,11 +176,10 @@ class AabSizeApp(object):
         return labels
 
     def _path_row(self, parent, label, variable, row):
-        ttk.Label(parent, text=label, width=8).grid(row=row, column=0, sticky='w')
+        ttk.Label(parent, text=label, width=6).grid(row=row, column=0, sticky='w')
         entry = ttk.Entry(parent, textvariable=variable)
         entry.grid(row=row, column=1, sticky='ew', padx=4)
         ttk.Button(parent, text='浏览', command=lambda: self._browse(variable)).grid(row=row, column=2)
-        parent.columnconfigure(1, weight=1)
 
     def _bind(self):
         self.root.bind('<Return>', lambda _event: self.compare())
@@ -166,16 +189,24 @@ class AabSizeApp(object):
     def _browse(self, variable):
         initial = os.path.dirname(variable.get()) if variable.get() else ''
         path = filedialog.askopenfilename(
-            title='选择 AAB / APK / zip',
+            title='选择 APK / AAB / zip',
             initialdir=initial or os.getcwd(),
             filetypes=(
-                ('Android App Bundle', '*.aab'),
+                ('APK / AAB', '*.apk;*.aab'),
                 ('Android Package', '*.apk'),
+                ('Android App Bundle', '*.aab'),
                 ('Zip', '*.zip'),
                 ('All files', '*.*'),
             ))
         if path:
             variable.set(os.path.normpath(path))
+
+    def _swap_paths(self):
+        old_value = self.old_path.get()
+        self.old_path.set(self.new_path.get())
+        self.new_path.set(old_value)
+        if self.old_path.get().strip() and self.new_path.get().strip() and self.tree_root is not None:
+            self.compare()
 
     def _status_filter_key(self):
         label = self._status_combo.get()
@@ -191,6 +222,13 @@ class AabSizeApp(object):
             'query': (self.query.get() or '').strip(),
             'size_mode': self.size_mode.get() or diff.SIZE_RAW,
         }
+
+    def _apply_sort(self):
+        if self.tree_root is not None:
+            diff.sort_children(
+                self.tree_root, self.sort_column, self.sort_reverse,
+                self.size_mode.get() or diff.SIZE_RAW)
+        self._update_headings()
 
     def _update_summary(self):
         summary = self.summary
@@ -216,8 +254,7 @@ class AabSizeApp(object):
         else:
             self.sort_column = column
             self.sort_reverse = column != 'name'
-        if self.tree_root is not None:
-            diff.sort_children(self.tree_root, column, self.sort_reverse, self.size_mode.get())
+        self._apply_sort()
         self._refresh_tree()
 
     def _on_open(self, event):
@@ -288,7 +325,7 @@ class AabSizeApp(object):
 
     def export_csv(self):
         if self.tree_root is None:
-            messagebox.showwarning('AAB 体积对比', '请先比较两个 AAB。')
+            messagebox.showwarning(APP_TITLE, '请先比较两个 APK/AAB。')
             return
         path = filedialog.asksaveasfilename(
             title='导出 CSV',
@@ -312,7 +349,7 @@ class AabSizeApp(object):
         old_path = self.old_path.get().strip()
         new_path = self.new_path.get().strip()
         if not old_path or not new_path:
-            messagebox.showwarning('AAB 体积对比', '请先选择旧 AAB 和新 AAB。')
+            messagebox.showwarning(APP_TITLE, '请先选择旧包和新包（APK 或 AAB）。')
             return
         self.status_text.set('正在比较...')
         self.root.update_idletasks()
@@ -322,7 +359,7 @@ class AabSizeApp(object):
                 size_mode=self.size_mode.get())
         except (diff.ArchiveError, OSError) as exc:
             self.status_text.set('')
-            messagebox.showerror('AAB 体积对比', str(exc))
+            messagebox.showerror(APP_TITLE, str(exc))
             return
         self.tree_root = root
         self.summary = summary
@@ -330,6 +367,7 @@ class AabSizeApp(object):
         self.sort_column = 'name'
         self.sort_reverse = False
         self._open_ids = set()
+        self._apply_sort()
         self._update_summary()
         self._refresh_tree(expand_first=True)
         note = ''
@@ -348,7 +386,7 @@ def main(argv=None):
         app_root.call('tk', 'scaling', 1.2)
     except tk.TclError:
         pass
-    app = AabSizeApp(app_root)
+    app = AndroidAppSizeCompare(app_root)
     if len(argv) >= 2:
         app.old_path.set(os.path.abspath(argv[0]))
         app.new_path.set(os.path.abspath(argv[1]))
