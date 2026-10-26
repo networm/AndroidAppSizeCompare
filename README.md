@@ -2,7 +2,15 @@
 
 对比两个 Android APK / AAB 的体积，交互接近 Android Studio **Analyze APK / Compare with previous APK**。可选把 YooAsset 的 HashName 还原成稳定 BundleName，方便跨版本对齐。
 
-只使用 CPython 标准库（`tkinter`、`zipfile`、`csv`、`struct` 等），**不 pip 安装任何包**。Windows 安装 Python 时需勾选 tcl/tk（本机验证：Python 3.10.4）。
+只使用 CPython 标准库（`tkinter`、`zipfile`、`csv`、`struct` 等），**不 pip 安装任何包**。Windows 安装 Python 时需勾选 tcl/tk。
+
+## 环境
+
+| 项 | 值 |
+| --- | --- |
+| Python | 3.10+，标准库 + tcl/tk（本机验证 3.10.4） |
+| Unity | 2022.3.62f3 |
+| YooAsset | `com.tuyoogame.yooasset` **3.0.5** |
 
 ## 一、比较
 
@@ -33,13 +41,9 @@ AAB/APK 按 zip 读条目（与 Studio 打开包体一致）。默认勾选「�
 
 ## 二、YooAsset 支持
 
-### 版本
+### 清单格式
 
-| 项 | 值 |
-| --- | --- |
-| Unity | 2022.3.62f3 |
-| YooAsset | `com.tuyoogame.yooasset` **3.0.5** |
-| 清单 | `FileMagic=0x594F4F`（`YOO`）、`FileVersion=2`、未加密 |
+对照环境见上文。清单为 `FileMagic=0x594F4F`（`YOO`）、`FileVersion=2`、未加密。
 
 `.report` 只存在于编辑器产物，**不会打进包体**。真正打进 AAB 的是运行时二进制清单：
 
