@@ -25,6 +25,13 @@ STATUS_LABELS = (
     (diff.STATUS_UNCHANGED, '未变'),
 )
 
+STATUS_COLORS = {
+    diff.STATUS_ADDED: '#0a7a28',
+    diff.STATUS_REMOVED: '#c62828',
+    diff.STATUS_INCREASED: '#c05600',
+    diff.STATUS_DECREASED: '#1565c0',
+}
+
 
 class AabSizeApp(object):
     def __init__(self, root):
@@ -40,7 +47,6 @@ class AabSizeApp(object):
         self.diff_only = tk.BooleanVar(value=True)
         self.query = tk.StringVar()
         self.summary_text = tk.StringVar(value='选择两个 AAB/APK 后点击「比较」。')
-        self.count_text = tk.StringVar(value='')
         self.status_text = tk.StringVar(value='')
 
         self.tree_root = None
@@ -91,7 +97,9 @@ class AabSizeApp(object):
         summary = ttk.Frame(self.root)
         summary.pack(fill='x', **pad)
         ttk.Label(summary, textvariable=self.summary_text, font=('Segoe UI', 11, 'bold')).pack(anchor='w')
-        ttk.Label(summary, textvariable=self.count_text).pack(anchor='w')
+        counts = ttk.Frame(summary)
+        counts.pack(anchor='w')
+        self._count_labels = self._build_count_labels(counts)
 
         table = ttk.Frame(self.root)
         table.pack(fill='both', expand=True, padx=8, pady=(0, 4))
@@ -114,12 +122,34 @@ class AabSizeApp(object):
         table.rowconfigure(0, weight=1)
         table.columnconfigure(0, weight=1)
 
-        self.tree.tag_configure(diff.STATUS_ADDED, foreground='#0a7a28')
-        self.tree.tag_configure(diff.STATUS_REMOVED, foreground='#c62828')
-        self.tree.tag_configure(diff.STATUS_INCREASED, foreground='#c05600')
-        self.tree.tag_configure(diff.STATUS_DECREASED, foreground='#1565c0')
+        for status, color in STATUS_COLORS.items():
+            self.tree.tag_configure(status, foreground=color)
 
         ttk.Label(self.root, textvariable=self.status_text, anchor='w').pack(fill='x', padx=8, pady=(0, 6))
+
+    def _theme_bg(self):
+        color = ttk.Style().lookup('TFrame', 'background')
+        return color or self.root.cget('background')
+
+    def _build_count_labels(self, parent):
+        bg = self._theme_bg()
+        specs = (
+            ('added', diff.STATUS_ADDED, '新增 0'),
+            ('removed', diff.STATUS_REMOVED, '删除 0'),
+            ('increased', diff.STATUS_INCREASED, '变大 0'),
+            ('decreased', diff.STATUS_DECREASED, '变小 0'),
+            ('unchanged', None, '未变 0'),
+            ('files', None, ''),
+        )
+        labels = {}
+        for index, (key, status, text) in enumerate(specs):
+            if index:
+                ttk.Label(parent, text='    ').pack(side='left')
+            color = STATUS_COLORS.get(status) if status else None
+            label = tk.Label(parent, text=text, fg=color or 'SystemWindowText', bg=bg, anchor='w')
+            label.pack(side='left')
+            labels[key] = label
+        return labels
 
     def _path_row(self, parent, label, variable, row):
         ttk.Label(parent, text=label, width=8).grid(row=row, column=0, sticky='w')
@@ -172,10 +202,13 @@ class AabSizeApp(object):
         delta = new_size - old_size
         self.summary_text.set('旧 {0}    新 {1}    差异 {2}'.format(
             diff.format_size(old_size), diff.format_size(new_size), diff.format_diff(delta)))
-        self.count_text.set(
-            '新增 {0}    删除 {1}    变大 {2}    变小 {3}    未变 {4}    文件 {5} → {6}'.format(
-                summary.added, summary.removed, summary.increased, summary.decreased,
-                summary.unchanged, summary.file_count_old, summary.file_count_new))
+        self._count_labels['added'].configure(text='新增 {0}'.format(summary.added))
+        self._count_labels['removed'].configure(text='删除 {0}'.format(summary.removed))
+        self._count_labels['increased'].configure(text='变大 {0}'.format(summary.increased))
+        self._count_labels['decreased'].configure(text='变小 {0}'.format(summary.decreased))
+        self._count_labels['unchanged'].configure(text='未变 {0}'.format(summary.unchanged))
+        self._count_labels['files'].configure(
+            text='文件 {0} → {1}'.format(summary.file_count_old, summary.file_count_new))
 
     def _sort_by(self, column):
         if self.sort_column == column:

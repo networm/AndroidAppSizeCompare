@@ -23,6 +23,7 @@ from libs.yooasset_manifest import (  # noqa: E402
     PackageAsset,
     PackageBundle,
     PackageManifest,
+    decode_zip_filename,
     get_bundle_file_name,
     serialize_manifest,
 )
@@ -71,6 +72,22 @@ def _write_zip(path, files):
             archive.writestr(name, data)
 
 
+def _write_zip_utf8_without_flag(path, files):
+    original = zipfile.ZipInfo._encodeFilenameFlags
+
+    def encode(self):
+        try:
+            return self.filename.encode('ascii'), self.flag_bits & ~0x800
+        except UnicodeEncodeError:
+            return self.filename.encode('utf-8'), self.flag_bits & ~0x800
+
+    zipfile.ZipInfo._encodeFilenameFlags = encode
+    try:
+        _write_zip(path, files)
+    finally:
+        zipfile.ZipInfo._encodeFilenameFlags = original
+
+
 def _write_aab(path, manifest, extra=None):
     payload = serialize_manifest(manifest)
     files = {
@@ -85,6 +102,26 @@ def _write_aab(path, manifest, extra=None):
         files[root + bundle.file_name] = ('body-' + bundle.bundle_name).encode('utf-8')
     files.update(extra or {})
     _write_zip(path, files)
+
+
+class ZipNameDecodeTests(unittest.TestCase):
+    def test_cp437_mojibake_becomes_utf8(self):
+        chinese = '背景光'
+        garbled = chinese.encode('utf-8').decode('cp437')
+        self.assertNotEqual(garbled, chinese)
+        self.assertEqual(decode_zip_filename(garbled, 0), chinese)
+        self.assertEqual(decode_zip_filename(chinese, 0x800), chinese)
+
+    def test_list_zip_entries_decodes_aab_utf8_names(self):
+        chinese_name = 'base/assets/yoo/DefaultPackage/defaultpackage_houyuan_背景光.bundle'
+        with tempfile.TemporaryDirectory() as temp:
+            path = os.path.join(temp, 'app.aab')
+            _write_zip_utf8_without_flag(path, {chinese_name: b'body'})
+            with zipfile.ZipFile(path, 'r') as archive:
+                stored = archive.infolist()[0].filename
+            self.assertNotIn('背景光', stored)
+            entries = diff.list_zip_entries(path)
+            self.assertIn(chinese_name, entries)
 
 
 class FormatTests(unittest.TestCase):
@@ -173,6 +210,45 @@ class YooRemapTests(unittest.TestCase):
             self.assertEqual(
                 mapped_dir.old.raw,
                 sum(child.old.raw for child in mapped_dir.children.values()))
+
+    def test_chinese_bundle_name_remaps_from_garbled_zip(self):
+        bundle_name = 'defaultpackage_share_assets_gamemain_art_houyuan_背景光.bundle'
+        with tempfile.TemporaryDirectory() as temp:
+            old_aab = os.path.join(temp, 'old.aab')
+            new_aab = os.path.join(temp, 'new.aab')
+            old_manifest = _manifest(STYLE_HASH_NAME, '2026-01-01-00-00-00', 100)
+            new_manifest = _manifest(STYLE_BUNDLE_NAME_HASH_NAME, '2026-02-02-00-00-00', 120)
+            old_manifest.bundles.append(
+                _bundle(bundle_name, 33, 40, ('builtin',), STYLE_HASH_NAME))
+            new_manifest.bundles.append(
+                _bundle(bundle_name, 33, 40, ('builtin',), STYLE_BUNDLE_NAME_HASH_NAME))
+            payload_old = serialize_manifest(old_manifest)
+            payload_new = serialize_manifest(new_manifest)
+            old_files = {
+                'base/assets/yoo/DefaultPackage/DefaultPackage.version':
+                    old_manifest.package_version.encode('utf-8'),
+                'base/assets/yoo/DefaultPackage/DefaultPackage_{0}.bytes'.format(
+                    old_manifest.package_version): payload_old,
+            }
+            new_files = {
+                'base/assets/yoo/DefaultPackage/DefaultPackage.version':
+                    new_manifest.package_version.encode('utf-8'),
+                'base/assets/yoo/DefaultPackage/DefaultPackage_{0}.bytes'.format(
+                    new_manifest.package_version): payload_new,
+            }
+            for bundle in old_manifest.bundles:
+                old_files['base/assets/yoo/DefaultPackage/' + bundle.file_name] = b'old'
+            for bundle in new_manifest.bundles:
+                new_files['base/assets/yoo/DefaultPackage/' + bundle.file_name] = b'new!'
+            _write_zip_utf8_without_flag(old_aab, old_files)
+            _write_zip_utf8_without_flag(new_aab, new_files)
+            root, summary = diff.compare_archives(old_aab, new_aab, remap_yoo=True)
+            self.assertTrue(summary.yoo_remapped)
+            yoo_dir = root.children['base'].children['assets'].children['yoo'].children['DefaultPackage']
+            self.assertIn(bundle_name, yoo_dir.children)
+            node = yoo_dir.children[bundle_name]
+            self.assertTrue(node.in_old and node.in_new)
+            self.assertEqual(node.status(), diff.STATUS_INCREASED)
 
     def test_visible_filter_hides_unchanged_files(self):
         with tempfile.TemporaryDirectory() as temp:

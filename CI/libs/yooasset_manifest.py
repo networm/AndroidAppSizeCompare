@@ -432,6 +432,24 @@ def normalize_zip_path(path):
     return (path or '').replace('\\', '/').lstrip('/')
 
 
+def decode_zip_filename(filename, flag_bits=0):
+    """Decode zip entry names. AABs often store UTF-8 without the UTF-8 flag."""
+    if not filename:
+        return filename
+    if flag_bits & 0x800:
+        return filename
+    try:
+        raw = filename.encode('cp437')
+    except UnicodeEncodeError:
+        return filename
+    for encoding in ('utf-8', 'gb18030'):
+        try:
+            return raw.decode(encoding)
+        except UnicodeDecodeError:
+            continue
+    return filename
+
+
 def _posix_dir(path):
     path = normalize_zip_path(path)
     slash = path.rfind('/')
@@ -487,8 +505,13 @@ class PackageSource(object):
         if self._zip is None:
             self._zip = zipfile.ZipFile(self.root, 'r')
             self._zip_map = {}
-            for item in self._zip.namelist():
-                self._zip_map[normalize_zip_path(item)] = item
+            for info in self._zip.infolist():
+                original = info.filename
+                decoded = normalize_zip_path(decode_zip_filename(original, info.flag_bits))
+                self._zip_map[decoded] = original
+                original_norm = normalize_zip_path(original)
+                if original_norm not in self._zip_map:
+                    self._zip_map[original_norm] = original
         return self._zip
 
     def _full_name(self, name):

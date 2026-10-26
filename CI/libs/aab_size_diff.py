@@ -10,6 +10,7 @@ from collections import OrderedDict
 
 from libs.yooasset_manifest import (
     ManifestError,
+    decode_zip_filename,
     normalize_zip_path,
     open_package_source,
 )
@@ -133,7 +134,7 @@ def list_zip_entries(path):
     entries = OrderedDict()
     with zipfile.ZipFile(path, 'r') as archive:
         for info in archive.infolist():
-            name = normalize_zip_path(info.filename)
+            name = normalize_zip_path(decode_zip_filename(info.filename, info.flag_bits))
             if not name or name.endswith('/'):
                 continue
             sizes = FileSizes(info.file_size, info.compress_size)
