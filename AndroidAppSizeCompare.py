@@ -388,10 +388,10 @@ class AndroidAppSizeCompare(object):
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
     app_root = tk.Tk()
-    try:
-        app_root.call('tk', 'scaling', 1.2)
-    except tk.TclError:
-        pass
+    # try:
+    #     app_root.call('tk', 'scaling', 1.2)
+    # except tk.TclError:
+    #     pass
     app = AndroidAppSizeCompare(app_root)
     if len(argv) >= 2:
         app.old_path.set(os.path.abspath(argv[0]))
