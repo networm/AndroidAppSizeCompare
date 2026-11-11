@@ -15,6 +15,8 @@ if _ROOT not in sys.path:
     sys.path.insert(0, _ROOT)
 
 from libs import aab_size_diff as diff  # noqa: E402
+from libs.yooasset_manifest import ManifestError  # noqa: E402
+import yooasset_unpack  # noqa: E402
 
 APP_TITLE = 'AndroidAppSizeCompare'
 SIZE_COLUMN_CHARS = 16
@@ -78,7 +80,7 @@ class AndroidAppSizeCompare(object):
         self._path_row(top, '旧包', self.old_path, 0)
         self._path_row(top, '新包', self.new_path, 1)
         ttk.Button(top, text='交换', command=self._swap_paths).grid(
-            row=0, column=3, rowspan=2, padx=(8, 0), sticky='ns')
+            row=0, column=4, rowspan=2, padx=(8, 0), sticky='ns')
         top.columnconfigure(1, weight=1)
 
         opts = ttk.Frame(self.root)
@@ -185,7 +187,8 @@ class AndroidAppSizeCompare(object):
         ttk.Label(parent, text=label, width=6).grid(row=row, column=0, sticky='w')
         entry = ttk.Entry(parent, textvariable=variable)
         entry.grid(row=row, column=1, sticky='ew', padx=4)
-        ttk.Button(parent, text='浏览', command=lambda: self._browse(variable)).grid(row=row, column=2)
+        ttk.Button(parent, text='浏览', command=lambda: self._browse(variable)).grid(row=row, column=2, padx=(0, 4))
+        ttk.Button(parent, text='提取', command=lambda: self._extract(variable)).grid(row=row, column=3)
 
     def _bind(self):
         self.root.bind('<Return>', lambda _event: self.compare())
@@ -206,6 +209,39 @@ class AndroidAppSizeCompare(object):
             ))
         if path:
             variable.set(os.path.normpath(path))
+
+    def _extract_out_dir(self, path):
+        path = os.path.abspath(path)
+        if os.path.isdir(path):
+            return path
+        return os.path.splitext(path)[0]
+
+    def _open_in_explorer(self, directory):
+        os.startfile(directory)
+
+    def _extract(self, variable):
+        path = (variable.get() or '').strip()
+        if not path:
+            messagebox.showwarning(APP_TITLE, '请先选择或输入 APK / AAB 路径。')
+            return
+        if not os.path.exists(path):
+            messagebox.showerror(APP_TITLE, '路径不存在：{0}'.format(path))
+            return
+        out_dir = self._extract_out_dir(path)
+        self.status_text.set('正在提取...')
+        self.root.update_idletasks()
+        try:
+            yooasset_unpack.unpack_package(path, out_dir)
+        except ManifestError as exc:
+            self.status_text.set('')
+            messagebox.showerror(APP_TITLE, str(exc))
+            return
+        except OSError as exc:
+            self.status_text.set('')
+            messagebox.showerror(APP_TITLE, str(exc))
+            return
+        self.status_text.set('已提取到 {0}'.format(out_dir))
+        self._open_in_explorer(out_dir)
 
     def _swap_paths(self):
         old_value = self.old_path.get()
