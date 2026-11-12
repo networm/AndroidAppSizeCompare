@@ -184,6 +184,15 @@ class UnpackAndDiffTests(unittest.TestCase):
             self.assertTrue(os.path.isfile(os.path.join(out_dir, 'bundles.csv')))
             self.assertTrue(os.path.isfile(os.path.join(out_dir, 'assets.csv')))
 
+    def test_unpack_accepts_quoted_windows_path(self):
+        manifest = _build_manifest(STYLE_HASH_NAME)
+        with tempfile.TemporaryDirectory() as temp:
+            aab = os.path.join(temp, 'app.aab')
+            out_dir = os.path.join(temp, 'out')
+            _write_fake_aab(aab, manifest)
+            yooasset_unpack.unpack_package('"{0}"'.format(aab), out_dir)
+            self.assertTrue(os.path.isfile(os.path.join(out_dir, 'defaultpackage_configs.bundle')))
+
     def test_unpack_builtin_only_skips_update(self):
         manifest = _build_manifest(STYLE_HASH_NAME)
         with tempfile.TemporaryDirectory() as temp:

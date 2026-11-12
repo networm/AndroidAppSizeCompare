@@ -11,6 +11,7 @@ from collections import OrderedDict
 from libs.yooasset_manifest import (
     ManifestError,
     decode_zip_filename,
+    normalize_user_path,
     normalize_zip_path,
     open_package_source,
 )
@@ -127,6 +128,7 @@ def format_diff(num):
 
 
 def list_zip_entries(path):
+    path = normalize_user_path(path)
     if not path or not os.path.isfile(path):
         raise ArchiveError('Archive not found: {0}'.format(path))
     if not zipfile.is_zipfile(path):
@@ -266,6 +268,8 @@ def make_summary(root, size_mode=SIZE_RAW):
 
 
 def compare_archives(old_path, new_path, remap_yoo=True, size_mode=SIZE_RAW):
+    old_path = normalize_user_path(old_path)
+    new_path = normalize_user_path(new_path)
     old_entries = list_zip_entries(old_path)
     new_entries = list_zip_entries(new_path)
     summary = Summary()

@@ -428,6 +428,14 @@ def serialize_manifest(manifest):
     return writer.to_bytes()
 
 
+def normalize_user_path(path):
+    """Strip whitespace and wrapping quotes from Windows 'Copy as path'."""
+    text = (path or '').strip()
+    while len(text) >= 2 and text[0] == text[-1] and text[0] in '"\'':
+        text = text[1:-1].strip()
+    return text
+
+
 def normalize_zip_path(path):
     return (path or '').replace('\\', '/').lstrip('/')
 
@@ -665,6 +673,7 @@ def _select_version_path(paths, package_name):
 
 def open_package_source(path, package_name=''):
     """Open a YooAsset package from an AAB/APK/zip or a directory."""
+    path = normalize_user_path(path)
     if not path:
         raise ManifestError('Source path is empty.')
     path = os.path.abspath(path)

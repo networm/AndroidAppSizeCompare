@@ -23,7 +23,7 @@ python AndroidAppSizeCompare.py
 python AndroidAppSizeCompare.py 旧包.aab 新包.apk
 ```
 
-旧包、新包可以是 APK、AAB 或 zip，允许混比。路径行「浏览」旁有「提取」：把当前包解到同级同名目录（如 `game.apk` → `game\`），按 YooAsset 清单还原 BundleName，完成后自动打开该目录。右侧「交换」可对调路径；若已经比较过会自动再比一次。
+旧包、新包可以是 APK、AAB 或 zip，允许混比。路径支持 Windows 资源管理器「复制文件地址」带前后双引号的写法（例如 `"D:\pkg\old.aab"`）。路径行「浏览」旁有「提取」：把当前包解到同级同名目录（如 `game.apk` → `game\`），按 YooAsset 清单还原 BundleName，完成后自动打开该目录。右侧「交换」可对调路径；若已经比较过会自动再比一次。
 
 ### 界面
 

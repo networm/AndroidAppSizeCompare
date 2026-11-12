@@ -121,6 +121,29 @@ class ZipNameDecodeTests(unittest.TestCase):
             self.assertIn(chinese_name, entries)
 
 
+class UserPathTests(unittest.TestCase):
+    def test_normalize_windows_copy_as_path_quotes(self):
+        self.assertEqual(diff.normalize_user_path('"D:\\pkg\\old.aab"'), 'D:\\pkg\\old.aab')
+        self.assertEqual(diff.normalize_user_path("  'D:\\pkg\\new.apk'  "), 'D:\\pkg\\new.apk')
+        self.assertEqual(diff.normalize_user_path('  " D:\\pkg\\old.aab "  '), 'D:\\pkg\\old.aab')
+        self.assertEqual(diff.normalize_user_path('""D:\\pkg\\old.aab""'), 'D:\\pkg\\old.aab')
+        self.assertEqual(diff.normalize_user_path('D:\\pkg\\old.aab'), 'D:\\pkg\\old.aab')
+        self.assertEqual(diff.normalize_user_path('"D:\\pkg\\old.aab'), '"D:\\pkg\\old.aab')
+        self.assertEqual(diff.normalize_user_path('""'), '')
+        self.assertEqual(diff.normalize_user_path(None), '')
+
+    def test_compare_archives_accepts_quoted_paths(self):
+        with tempfile.TemporaryDirectory() as temp:
+            old_zip = os.path.join(temp, 'old.zip')
+            new_zip = os.path.join(temp, 'new.zip')
+            _write_zip(old_zip, {'keep.bin': b'aa'})
+            _write_zip(new_zip, {'keep.bin': b'bbbb'})
+            root, summary = diff.compare_archives(
+                '"{0}"'.format(old_zip), "'{0}'".format(new_zip), remap_yoo=False)
+            self.assertEqual(root.children['keep.bin'].status(), diff.STATUS_INCREASED)
+            self.assertEqual(summary.increased, 1)
+
+
 class FormatTests(unittest.TestCase):
     def test_format_size_and_diff(self):
         self.assertEqual(diff.format_size(0), '0 B')

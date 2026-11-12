@@ -195,8 +195,18 @@ class AndroidAppSizeCompare(object):
         self.tree.bind('<<TreeviewOpen>>', self._on_open)
         self.tree.bind('<<TreeviewClose>>', self._on_close)
 
+    def _read_path(self, variable, write_back=True):
+        raw = variable.get() if variable is not None else ''
+        cleaned = diff.normalize_user_path(raw)
+        if cleaned:
+            cleaned = os.path.normpath(cleaned)
+        if write_back and cleaned != (raw or ''):
+            variable.set(cleaned)
+        return cleaned
+
     def _browse(self, variable):
-        initial = os.path.dirname(variable.get()) if variable.get() else ''
+        current = self._read_path(variable)
+        initial = os.path.dirname(current) if current else ''
         path = filedialog.askopenfilename(
             title='选择 APK / AAB / zip',
             initialdir=initial or os.getcwd(),
@@ -220,7 +230,7 @@ class AndroidAppSizeCompare(object):
         os.startfile(directory)
 
     def _extract(self, variable):
-        path = (variable.get() or '').strip()
+        path = self._read_path(variable)
         if not path:
             messagebox.showwarning(APP_TITLE, '请先选择或输入 APK / AAB 路径。')
             return
@@ -244,10 +254,11 @@ class AndroidAppSizeCompare(object):
         self._open_in_explorer(out_dir)
 
     def _swap_paths(self):
-        old_value = self.old_path.get()
-        self.old_path.set(self.new_path.get())
+        old_value = self._read_path(self.old_path)
+        new_value = self._read_path(self.new_path)
+        self.old_path.set(new_value)
         self.new_path.set(old_value)
-        if self.old_path.get().strip() and self.new_path.get().strip() and self.tree_root is not None:
+        if old_value and new_value and self.tree_root is not None:
             self.compare()
 
     def _status_filter_key(self):
@@ -388,8 +399,8 @@ class AndroidAppSizeCompare(object):
         self.status_text.set('已导出 {0}'.format(path))
 
     def compare(self):
-        old_path = self.old_path.get().strip()
-        new_path = self.new_path.get().strip()
+        old_path = self._read_path(self.old_path)
+        new_path = self._read_path(self.new_path)
         if not old_path or not new_path:
             messagebox.showwarning(APP_TITLE, '请先选择旧包和新包（APK 或 AAB）。')
             return
@@ -430,8 +441,8 @@ def main(argv=None):
     #     pass
     app = AndroidAppSizeCompare(app_root)
     if len(argv) >= 2:
-        app.old_path.set(os.path.abspath(argv[0]))
-        app.new_path.set(os.path.abspath(argv[1]))
+        app.old_path.set(os.path.abspath(diff.normalize_user_path(argv[0])))
+        app.new_path.set(os.path.abspath(diff.normalize_user_path(argv[1])))
         app_root.after(200, app.compare)
     app_root.mainloop()
     return 0
