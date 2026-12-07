@@ -10,7 +10,7 @@
 | --- | --- |
 | Python | 3.10+，标准库 + tcl/tk（本机验证 3.10.4） |
 | Unity | 2022.3.62f3 |
-| YooAsset | `com.tuyoogame.yooasset` **3.0.5** |
+| YooAsset | `com.tuyoogame.yooasset` **3.0.5** / **2.3.14** |
 
 ## 一、比较
 
@@ -35,7 +35,7 @@ python AndroidAppSizeCompare.py 旧包.aab 新包.apk
 - 「只看差异」隐藏未变文件，祖先目录仍保留；可按状态筛选、按路径搜索
 - 导出当前过滤后的扁平 CSV
 
-AAB/APK 按 zip 读条目（与 Studio 打开包体一致）。默认勾选「还原 YooAsset BundleName」：把 `base/assets/yoo/DefaultPackage/{FileName}` 换成稳定 `BundleName`。解析失败则静默退回原始 zip 路径（`base/assets/bin/Data` 等不受影响）。取消勾选则完全按 zip 路径对比。
+AAB/APK 按 zip 读条目（与 Studio 打开包体一致）。默认勾选「还原 YooAsset BundleName」：工具不假定 YooAsset 根目录名（`base/assets/yoo`、`base/assets/yooasset`、`assets/BuiltinFiles/P1` 或任意自定义 `YooFolderName` 均可），按包内 `*.version` + 同目录清单魔数动态定位包裹，再把 `{包裹目录}/{FileName}` 换成稳定 `BundleName`。包内存在多个包裹时优先 `DefaultPackage`，也可在 CLI 用 `--package` 指定；状态栏会显示检测到的包裹目录。解析失败则静默退回原始 zip 路径（`base/assets/bin/Data` 等不受影响）。取消勾选则完全按 zip 路径对比。
 
 部分 AAB 以 UTF-8 写入 zip 文件名但未打 UTF-8 标志，工具会还原中文名（例如 `背景光`），避免显示成乱码。
 
@@ -43,13 +43,21 @@ AAB/APK 按 zip 读条目（与 Studio 打开包体一致）。默认勾选「�
 
 ### 清单格式
 
-对照环境见上文。清单为 `FileMagic=0x594F4F`（`YOO`）、`FileVersion=2`、未加密。
+对照环境见上文，工具支持两种未加密的运行时二进制清单：
 
-`.report` 只存在于编辑器产物，**不会打进包体**。真正打进 AAB 的是运行时二进制清单：
+| YooAsset | `FileVersion` | 说明 |
+| --- | --- | --- |
+| 3.0.x | int32 `2` | 清单直接以 `0x594F4F`（`YOO`）开头 |
+| 2.3.x（含 2.3.14） | 字符串 `"2.3.1"` | `.bytes` 可能是 gzip/zlib 压缩，自动解压 |
 
-`base/assets/yoo/DefaultPackage/DefaultPackage_{version}.bytes`
+`.report` 只存在于编辑器产物，**不会打进包体**。真正打进包里的是运行时二进制清单，例如：
 
-其中已包含每条 Bundle 的 `BundleName`、`FileHash`、`FileSize`、Tags，以及主资源 `AssetPath`。跨版本比体积不需要 `.report`。
+- `base/assets/yoo/DefaultPackage/DefaultPackage_{version}.bytes`
+- `assets/BuiltinFiles/P1/P1_V202612012102.bytes`（YooAsset 2.3.14，gzip）
+
+清单已包含每条 Bundle 的 `BundleName`、`FileHash`、`FileSize`、Tags，以及主资源 `AssetPath`。跨版本比体积不需要 `.report`。YooAsset 2.x 的目录文件叫 `BuildinCatalog.json/.bytes`，3.x 叫 `BuiltinCatalog.*`，都只有 FileName 索引，**不能**还原 BundleName。
+
+YooAsset 根目录名由构建配置决定（默认 `yoo`，可改为 `yooasset`、`BuiltinFiles` 等），工具会在包内扫描 `*.version`，用同目录清单头（magic + 可解析的版本）确认真正的包裹目录；包内其它 SDK 的 `*.version`（如 `META-INF/androidx.*.version`）会被忽略。
 
 磁盘文件名由 YooAsset `BundleFileNaming` 生成：
 
@@ -59,9 +67,7 @@ AAB/APK 按 zip 读条目（与 Studio 打开包体一致）。默认勾选「�
 
 即使统一成 `BundleName_HashName`，hash 一变文件名仍对不上，比较必须还原成 `defaultpackage_configs.bundle` 这类稳定 BundleName。
 
-AAB 里只有 **builtin 首包**实体文件；清单是整包。远程 `update` 包不在 AAB 里，但清单仍有名字和 `FileSize`，整包增量看 CSV/diff，不要以为解包结果就是全部 Bundle。
-
-`BuiltinCatalog.json` 只有 `FileName → BundleGuid(hash)`，**不能**还原 BundleName。
+首包实体文件由构建的 `BundledCopyOption` 决定：常见只拷贝 builtin 包，也可能拷贝全部 Bundle（例如 `ClearAndCopyAll`）。清单始终是整包；远程 `update` 包即使不在包体内，清单仍有名字和 `FileSize`，整包增量看 CSV/diff，不要以为解包结果一定是全部 Bundle。
 
 ### 命令行
 
@@ -75,8 +81,9 @@ python yooasset_unpack.py diff <old> <new> -o diff.csv --builtin-only
 - `unpack`：按 BundleName 落盘，并写出 `mapping.json`、`bundles.csv`、`assets.csv`、`unmapped.txt`
 - `dump`：只导出清单表，不拷贝实体文件
 - `diff`：按 BundleName 对齐两个版本（新增 / 删除 / 哈希变化 / 体积变化）
+- `--package`：包内有多个 YooAsset 包裹时指定包裹名；默认自动检测，优先 `DefaultPackage`
 
-限制：只识别未加密的 PackageManifest v2；加密或升版会报错。Unity 引擎资源（`base/assets/bin/Data`）不在此映射里。
+限制：只识别未加密的清单（2.3.x 的 gzip/zlib 会自动解压；自定义加密或其它压缩会报错并回退原始路径）。Unity 引擎资源（`base/assets/bin/Data`）不在此映射里。新旧包 YooAsset 根目录名不同时，各自按自己的目录还原，路径不会自动对齐（状态栏会提示）。
 
 ### 测试
 
@@ -85,4 +92,4 @@ python tests/test_aab_size_diff.py
 python tests/test_yooasset_manifest.py
 ```
 
-合成 zip 覆盖目录总和、新增删除、中文文件名、HashName 与 BundleName_HashName 还原对齐。若本机存在 Windows Artifacts 或对照 AAB，会额外校验 `.bytes` 与 `.report` 一致，以及跨 FileNameStyle 还原为同一 BundleName。
+合成 zip 覆盖目录总和、新增删除、中文文件名、HashName 与 BundleName_HashName 还原对齐，以及 YooAsset 2.3.14 清单（字符串 `FileVersion`、gzip、`BuiltinFiles/P1` 目录 + `META-INF` 干扰项）和动态目录检测。若本机存在 Windows Artifacts、对照 AAB 或 2.3.14 APK，会额外校验 `.bytes` 与 `.report` 一致、跨 FileNameStyle 还原，以及真实 APK 的检测与解析。

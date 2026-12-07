@@ -88,6 +88,8 @@ class Summary(object):
         self.removed_raw = 0
         self.yoo_remapped = False
         self.yoo_error = ''
+        self.yoo_package_dir_old = ''
+        self.yoo_package_dir_new = ''
 
     def delta_raw(self):
         return self.new.raw - self.old.raw
@@ -157,13 +159,17 @@ def _yoo_name_map(archive_path):
 
 
 def remap_yoo_entries(entries, archive_path):
-    """Replace yoo HashName files with BundleName. Returns (entries, error)."""
+    """Replace YooAsset HashName files with BundleName.
+
+    Returns ``(entries, error, package_dir)``; ``package_dir`` is the detected
+    YooAsset package directory inside the archive ('' when detection failed).
+    """
     try:
         package_dir, mapping = _yoo_name_map(archive_path)
     except (ManifestError, OSError, KeyError, ValueError) as exc:
-        return entries, str(exc)
+        return entries, str(exc), ''
     if not mapping:
-        return entries, ''
+        return entries, '', package_dir
 
     prefix = package_dir.rstrip('/') + '/' if package_dir else ''
     remapped = OrderedDict()
@@ -177,7 +183,7 @@ def remap_yoo_entries(entries, archive_path):
             remapped[logical].add(sizes)
         else:
             remapped[logical] = FileSizes(sizes.raw, sizes.compressed)
-    return remapped, ''
+    return remapped, '', package_dir
 
 
 def _ensure_child(parent, name, is_dir):
@@ -274,10 +280,12 @@ def compare_archives(old_path, new_path, remap_yoo=True, size_mode=SIZE_RAW):
     new_entries = list_zip_entries(new_path)
     summary = Summary()
     if remap_yoo:
-        old_entries, old_error = remap_yoo_entries(old_entries, old_path)
-        new_entries, new_error = remap_yoo_entries(new_entries, new_path)
+        old_entries, old_error, old_dir = remap_yoo_entries(old_entries, old_path)
+        new_entries, new_error, new_dir = remap_yoo_entries(new_entries, new_path)
         summary.yoo_remapped = not old_error and not new_error
         summary.yoo_error = old_error or new_error
+        summary.yoo_package_dir_old = old_dir
+        summary.yoo_package_dir_new = new_dir
         if old_error and new_error and old_error != new_error:
             summary.yoo_error = 'old: {0}; new: {1}'.format(old_error, new_error)
     root = build_tree(old_entries, new_entries)

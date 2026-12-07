@@ -2,8 +2,12 @@
 # -*- coding: UTF-8 -*-
 """Unpack YooAsset HashName files from an AAB/APK/directory back to BundleName.
 
+Supported manifests (unencrypted only):
+- YooAsset 3.0.x: int32 FileVersion (2), raw binary `.bytes`.
+- YooAsset 2.3.x: UTF8 FileVersion ("2.3.1"), `.bytes` may be gzip/zlib compressed.
+
 Limitations:
-- Only unencrypted YooAsset PackageManifest FileVersion=2 is supported.
+- Custom manifest encryption or compression is not supported.
 - An AAB only contains builtin first-package files. Full-package size compare
   should use dump/diff CSV, not the extracted files.
 - Unity engine files under base/assets/bin/Data are not YooAsset bundles.
@@ -96,6 +100,7 @@ def mapping_payload(source, manifest, present_names):
         'packageNote': manifest.package_note,
         'fileNameStyle': manifest.style_name,
         'fileNameStyleValue': manifest.output_name_style,
+        'manifestFileVersion': manifest.file_version,
         'buildPipeline': manifest.build_pipeline,
         'source': source.root,
         'packageDir': source.package_dir,
@@ -291,22 +296,25 @@ def diff_packages(old_path, new_path, out_path, package_name='', builtin_only=Fa
     }
 
 
-def _print_manifest_brief(manifest, present_names=None):
+def _print_manifest_brief(manifest, present_names=None, package_dir=''):
     present_count = None if present_names is None else sum(
         1 for bundle in manifest.bundles if bundle.file_name in present_names)
-    print('package={0} version={1} style={2} assets={3} bundles={4}{5}'.format(
+    print('package={0} version={1} style={2} fileVersion={3} assets={4} bundles={5}{6}{7}'.format(
         manifest.package_name,
         manifest.package_version,
         manifest.style_name,
+        manifest.file_version,
         len(manifest.assets),
         len(manifest.bundles),
-        '' if present_count is None else ' present={0}'.format(present_count)))
+        '' if present_count is None else ' present={0}'.format(present_count),
+        '' if not package_dir else ' dir={0}'.format(package_dir)))
 
 
 def _cmd_unpack(args):
     result = unpack_package(
         args.source, args.output, args.package, args.builtin_only, args.builtin_tag)
-    _print_manifest_brief(result['manifest'], result['present_names'])
+    _print_manifest_brief(
+        result['manifest'], result['present_names'], result['source'].package_dir)
     print('copied={0} missing={1} unmapped={2}'.format(
         len(result['copied']), len(result['missing']), len(result['unmapped'])))
     print('mapping={0}'.format(result['mapping_path']))
@@ -319,7 +327,8 @@ def _cmd_unpack(args):
 
 def _cmd_dump(args):
     result = dump_package(args.source, args.output, args.package)
-    _print_manifest_brief(result['manifest'], result['present_names'])
+    _print_manifest_brief(
+        result['manifest'], result['present_names'], result['source'].package_dir)
     print('mapping={0}'.format(result['mapping_path']))
     print('bundles={0}'.format(result['bundles_csv']))
     print('assets={0}'.format(result['assets_csv']))
@@ -347,12 +356,19 @@ def _build_parser():
     parser = argparse.ArgumentParser(
         description='Restore YooAsset HashName files to BundleName for version compare.',
         epilog=(
-            'Notes: the runtime DefaultPackage_*.bytes inside the AAB already maps FileName '
-            'to BundleName; the editor .report is not required. Encrypted or non-v2 manifests '
-            'are rejected. AAB files only contain builtin first-package bundles; use dump/diff '
-            'to compare the full package listed in the manifest. Unity Data files are not YooAsset.'
+            'Notes: the YooAsset folder name is detected from the package content '
+            '(yoo, yooasset, BuiltinFiles or any custom YooFolderName), so the runtime '
+            'PackageName_Version.bytes manifest already maps FileName to BundleName; the '
+            'editor .report is not required. YooAsset 3.0.x (int FileVersion) and 2.3.x '
+            '(string FileVersion, gzip/zlib compressed) manifests are supported. Encrypted '
+            'or custom-processed manifests are rejected. AAB/APK files may contain only the '
+            'bundles copied by the build\'s BundledCopyOption (often builtin first-package); '
+            'use dump/diff to compare the full package listed in the manifest. Unity Data '
+            'files are not YooAsset.'
         ))
-    parser.add_argument('--package', default='', help='YooAsset package name (default: DefaultPackage)')
+    parser.add_argument(
+        '--package', default='',
+        help='YooAsset package name (default: auto-detect, prefers DefaultPackage)')
     parser.add_argument('--builtin-tag', default='builtin', help='First-package tag name')
     try:
         sub = parser.add_subparsers(dest='command', required=True)

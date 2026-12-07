@@ -426,7 +426,16 @@ class AndroidAppSizeCompare(object):
         note = ''
         if self.remap_yoo.get():
             if summary.yoo_remapped:
-                note = '已还原 YooAsset BundleName。'
+                dirs = []
+                for package_dir in (summary.yoo_package_dir_old, summary.yoo_package_dir_new):
+                    if package_dir and package_dir not in dirs:
+                        dirs.append(package_dir)
+                note = '已还原 YooAsset BundleName'
+                if dirs:
+                    note += '（{0}）'.format(' / '.join(dirs))
+                note += '。'
+                if len(dirs) > 1:
+                    note += ' 旧/新包 YooAsset 目录名不同，路径未自动对齐。'
             elif summary.yoo_error:
                 note = 'YooAsset 还原失败，已按原始路径对比：{0}'.format(summary.yoo_error)
         self.status_text.set(note)

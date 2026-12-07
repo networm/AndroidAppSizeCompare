@@ -3,19 +3,27 @@
 
 from __future__ import print_function
 
+import gzip
 import json
 import os
+import struct
 import sys
 import tempfile
 import unittest
 import zipfile
+import zlib
 
 _ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), '..'))
 if _ROOT not in sys.path:
     sys.path.insert(0, _ROOT)
 
+from libs import aab_size_diff as diff  # noqa: E402
 from libs.yooasset_manifest import (  # noqa: E402
     FILE_MAGIC,
+    FILE_VERSION_2X,
+    PROBE_NONE,
+    PROBE_SUPPORTED,
+    PROBE_YOO,
     STYLE_BUNDLE_NAME,
     STYLE_BUNDLE_NAME_HASH_NAME,
     STYLE_HASH_NAME,
@@ -24,8 +32,10 @@ from libs.yooasset_manifest import (  # noqa: E402
     PackageBundle,
     PackageManifest,
     get_bundle_file_name,
+    normalize_zip_path,
     open_package_source,
     parse_manifest,
+    probe_manifest_header,
     serialize_manifest,
 )
 import yooasset_unpack  # noqa: E402
@@ -44,6 +54,10 @@ AAB_QA = os.path.join(
     AAB_DIR, 'Nova-Android-qa-20261023-171043-f0903b5554fc-24769-1.4.0.aab')
 AAB_PRO = os.path.join(
     AAB_DIR, 'Nova-Android-pro-20260929-194632-4f570b7e8ed0-24630-1.3.2-pro.aab')
+
+USER_APK = os.path.join(
+    os.path.expanduser('~'), 'Downloads',
+    'zrr-202612012059-10.00.00-sand_hw-k3-40398clientandroid.patched.apk')
 
 
 def _hash(seed):
@@ -88,10 +102,12 @@ def _build_manifest(style=STYLE_HASH_NAME, include_guid=False, addressable=True)
     return manifest
 
 
-def _write_fake_aab(path, manifest, extra_files=None):
+def _write_fake_aab(path, manifest, extra_files=None, folder='yoo', compress_manifest=False):
     payload = serialize_manifest(manifest)
+    if compress_manifest:
+        payload = gzip.compress(payload, mtime=0)
     with zipfile.ZipFile(path, 'w') as archive:
-        root = 'base/assets/yoo/{0}/'.format(manifest.package_name)
+        root = 'base/assets/{0}/{1}/'.format(folder, manifest.package_name)
         archive.writestr(root + '{0}.version'.format(manifest.package_name),
                          manifest.package_version.encode('utf-8'))
         archive.writestr(
@@ -102,6 +118,19 @@ def _write_fake_aab(path, manifest, extra_files=None):
             archive.writestr(root + bundle.file_name, ('body-' + bundle.bundle_name).encode('utf-8'))
         for name, data in (extra_files or {}).items():
             archive.writestr(root + name, data)
+
+
+def _build_legacy_manifest(style=STYLE_HASH_NAME):
+    """Build a YooAsset 2.3.x style manifest (string FileVersion, CRC as text)."""
+    manifest = _build_manifest(style)
+    manifest.file_version = FILE_VERSION_2X
+    manifest.package_name = 'P1'
+    manifest.package_version = 'V202612012102'
+    for asset in manifest.assets:
+        asset.asset_guid = ''
+    for bundle in manifest.bundles:
+        bundle.file_crc = '02295769'
+    return manifest
 
 
 class FileNameStyleTests(unittest.TestCase):
@@ -162,6 +191,188 @@ class ManifestRoundtripTests(unittest.TestCase):
         data[4:8] = (99).to_bytes(4, 'little')
         with self.assertRaises(ManifestError):
             parse_manifest(bytes(data))
+
+
+class ManifestFormatTests(unittest.TestCase):
+    def test_legacy_roundtrip(self):
+        original = _build_legacy_manifest()
+        parsed = parse_manifest(serialize_manifest(original))
+        self.assertEqual(parsed.file_version, FILE_VERSION_2X)
+        self.assertEqual(parsed.package_name, 'P1')
+        self.assertEqual(parsed.package_version, 'V202612012102')
+        self.assertEqual(parsed.style_name, 'HashName')
+        self.assertEqual(len(parsed.assets), 2)
+        self.assertEqual(len(parsed.bundles), 3)
+        self.assertEqual(parsed.assets[0].asset_path, 'Assets/GameMain/Configs/ABTest.json')
+        self.assertEqual(parsed.bundles[0].file_name, original.bundles[0].file_name)
+        self.assertEqual(parsed.bundles[0].file_crc, '02295769')
+
+    def test_parse_gzip_manifest(self):
+        original = _build_legacy_manifest()
+        payload = gzip.compress(serialize_manifest(original), mtime=0)
+        parsed = parse_manifest(payload)
+        self.assertEqual(parsed.file_version, FILE_VERSION_2X)
+        self.assertEqual(parsed.package_name, 'P1')
+        self.assertEqual(len(parsed.bundles), 3)
+
+    def test_parse_zlib_manifest(self):
+        payload = zlib.compress(serialize_manifest(_build_legacy_manifest()))
+        parsed = parse_manifest(payload)
+        self.assertEqual(parsed.file_version, FILE_VERSION_2X)
+        self.assertEqual(parsed.package_name, 'P1')
+        self.assertEqual(len(parsed.bundles), 3)
+
+    def test_probe_manifest_header(self):
+        legacy = serialize_manifest(_build_legacy_manifest())
+        modern = serialize_manifest(_build_manifest())
+        self.assertEqual(probe_manifest_header(legacy), PROBE_SUPPORTED)
+        self.assertEqual(probe_manifest_header(modern), PROBE_SUPPORTED)
+        self.assertEqual(probe_manifest_header(gzip.compress(legacy, mtime=0)), PROBE_SUPPORTED)
+        self.assertEqual(probe_manifest_header(zlib.compress(legacy)), PROBE_SUPPORTED)
+        self.assertEqual(probe_manifest_header(b'not a yooasset manifest'), PROBE_NONE)
+        unsupported = struct.pack('<Ii', FILE_MAGIC, 99)
+        self.assertEqual(probe_manifest_header(unsupported), PROBE_YOO)
+
+
+class PackageDetectionTests(unittest.TestCase):
+    def test_detects_custom_folder(self):
+        manifest = _build_manifest()
+        with tempfile.TemporaryDirectory() as temp:
+            aab = os.path.join(temp, 'app.aab')
+            _write_fake_aab(aab, manifest, folder='yooasset')
+            with open_package_source(aab) as source:
+                self.assertEqual(source.package_dir, 'base/assets/yooasset/DefaultPackage')
+                self.assertEqual(source.package_name, 'DefaultPackage')
+                self.assertEqual(
+                    source.manifest_file,
+                    'DefaultPackage_{0}.bytes'.format(manifest.package_version))
+                loaded = source.load_manifest()
+                self.assertEqual(loaded.package_name, 'DefaultPackage')
+                self.assertEqual(len(loaded.bundles), 3)
+
+    def test_detects_legacy_package_among_decoy_versions(self):
+        manifest = _build_legacy_manifest()
+        with tempfile.TemporaryDirectory() as temp:
+            apk = os.path.join(temp, 'app.apk')
+            payload = gzip.compress(serialize_manifest(manifest), mtime=0)
+            root = 'assets/BuiltinFiles/{0}/'.format(manifest.package_name)
+            with zipfile.ZipFile(apk, 'w') as archive:
+                archive.writestr('META-INF/androidx.activity_activity.version', b'1.9.2')
+                archive.writestr('META-INF/androidx.core_core.version', b'1.13.1')
+                archive.writestr(root + '{0}.version'.format(manifest.package_name),
+                                 manifest.package_version.encode('utf-8'))
+                archive.writestr(
+                    root + '{0}_{1}.bytes'.format(
+                        manifest.package_name, manifest.package_version), payload)
+                archive.writestr(root + 'BuildinCatalog.json', b'{}')
+                archive.writestr(root + 'BuildinCatalog.bytes', b'not-a-manifest')
+                for bundle in manifest.bundles:
+                    archive.writestr(root + bundle.file_name,
+                                     ('body-' + bundle.bundle_name).encode('utf-8'))
+            with open_package_source(apk) as source:
+                self.assertEqual(normalize_zip_path(source.package_dir),
+                                 'assets/BuiltinFiles/P1')
+                self.assertEqual(source.package_name, 'P1')
+                self.assertEqual(source.package_version, 'V202612012102')
+                loaded = source.load_manifest()
+                self.assertEqual(loaded.file_version, FILE_VERSION_2X)
+                self.assertEqual(loaded.package_name, 'P1')
+                self.assertEqual(len(loaded.bundles), len(manifest.bundles))
+            out_dir = os.path.join(temp, 'out')
+            yooasset_unpack.unpack_package(apk, out_dir)
+            self.assertTrue(os.path.isfile(
+                os.path.join(out_dir, manifest.bundles[0].bundle_name)))
+
+    def test_prefers_valid_manifest_over_yoo_named_decoy(self):
+        manifest = _build_manifest()
+        with tempfile.TemporaryDirectory() as temp:
+            aab = os.path.join(temp, 'app.aab')
+            root = 'base/assets/yooasset/DefaultPackage/'
+            with zipfile.ZipFile(aab, 'w') as archive:
+                archive.writestr('base/assets/yoo/Stub/Stub.version', b'2026-01-01-00-00-00')
+                archive.writestr('base/assets/yoo/Stub/Stub_2026-01-01-00-00-00.bytes',
+                                 b'junk-junk-junk')
+                archive.writestr(root + 'DefaultPackage.version',
+                                 manifest.package_version.encode('utf-8'))
+                archive.writestr(
+                    root + 'DefaultPackage_{0}.bytes'.format(manifest.package_version),
+                    serialize_manifest(manifest))
+                for bundle in manifest.bundles:
+                    archive.writestr(root + bundle.file_name, b'body')
+            with open_package_source(aab) as source:
+                self.assertEqual(source.package_dir, root.rstrip('/'))
+                self.assertEqual(source.load_manifest().package_name, 'DefaultPackage')
+
+    def test_ignores_version_without_manifest(self):
+        manifest = _build_manifest()
+        with tempfile.TemporaryDirectory() as temp:
+            aab = os.path.join(temp, 'app.aab')
+            root = 'base/assets/yooasset/DefaultPackage/'
+            with zipfile.ZipFile(aab, 'w') as archive:
+                archive.writestr('base/assets/other/DefaultPackage.version',
+                                 b'2026-01-01-00-00-00')
+                archive.writestr(root + 'DefaultPackage.version',
+                                 manifest.package_version.encode('utf-8'))
+                archive.writestr(
+                    root + 'DefaultPackage_{0}.bytes'.format(manifest.package_version),
+                    serialize_manifest(manifest))
+                for bundle in manifest.bundles:
+                    archive.writestr(root + bundle.file_name, b'body')
+            with open_package_source(aab) as source:
+                self.assertEqual(source.package_dir, root.rstrip('/'))
+                self.assertEqual(source.load_manifest().package_name, 'DefaultPackage')
+
+    def test_package_filter_selects_named_package(self):
+        default = _build_manifest()
+        other = _build_manifest()
+        other.package_name = 'RawPackage'
+        other.package_version = '2026-03-03-03-03-03'
+        with tempfile.TemporaryDirectory() as temp:
+            aab = os.path.join(temp, 'app.aab')
+            default_root = 'base/assets/yooasset/DefaultPackage/'
+            other_root = 'base/assets/yooasset/RawPackage/'
+            with zipfile.ZipFile(aab, 'w') as archive:
+                archive.writestr(default_root + 'DefaultPackage.version',
+                                 default.package_version.encode('utf-8'))
+                archive.writestr(
+                    default_root + 'DefaultPackage_{0}.bytes'.format(default.package_version),
+                    serialize_manifest(default))
+                archive.writestr(other_root + 'RawPackage.version',
+                                 other.package_version.encode('utf-8'))
+                archive.writestr(
+                    other_root + 'RawPackage_{0}.bytes'.format(other.package_version),
+                    serialize_manifest(other))
+            with open_package_source(aab, 'RawPackage') as source:
+                self.assertEqual(source.package_name, 'RawPackage')
+                self.assertEqual(source.package_dir, other_root.rstrip('/'))
+            with open_package_source(aab) as source:
+                self.assertEqual(source.package_name, 'DefaultPackage')
+
+    def test_detects_package_in_directory(self):
+        manifest = _build_manifest()
+        with tempfile.TemporaryDirectory() as temp:
+            root = os.path.join(temp, 'assets', 'BuiltinFiles', manifest.package_name)
+            os.makedirs(root)
+            with open(os.path.join(root, manifest.package_name + '.version'), 'wb') as handle:
+                handle.write(manifest.package_version.encode('utf-8'))
+            manifest_path = os.path.join(
+                root, '{0}_{1}.bytes'.format(manifest.package_name, manifest.package_version))
+            with open(manifest_path, 'wb') as handle:
+                handle.write(serialize_manifest(manifest))
+            with open_package_source(temp) as source:
+                self.assertEqual(os.path.normpath(source.package_dir), os.path.normpath(root))
+                loaded = source.load_manifest()
+                self.assertEqual(loaded.package_name, manifest.package_name)
+                self.assertEqual(len(loaded.bundles), 3)
+
+    def test_no_version_file_raises(self):
+        with tempfile.TemporaryDirectory() as temp:
+            apk = os.path.join(temp, 'app.apk')
+            with zipfile.ZipFile(apk, 'w') as archive:
+                archive.writestr('assets/readme.txt', b'no yooasset here')
+            with self.assertRaises(ManifestError) as caught:
+                open_package_source(apk)
+            self.assertIn('*.version', str(caught.exception))
 
 
 class UnpackAndDiffTests(unittest.TestCase):
@@ -262,6 +473,37 @@ class WindowsArtifactTests(unittest.TestCase):
         self.assertEqual(manifest.package_name, 'DefaultPackage')
         self.assertGreater(len(manifest.bundles), 0)
         self.assertTrue(source.exists(manifest.bundles[0].file_name))
+
+
+@unittest.skipUnless(os.path.isfile(USER_APK), 'YooAsset 2.3.14 APK is not present')
+class YooAsset2314ApkTests(unittest.TestCase):
+    def test_detects_package_and_parses_manifest(self):
+        with open_package_source(USER_APK) as source:
+            manifest = source.load_manifest()
+            self.assertEqual(normalize_zip_path(source.package_dir), 'assets/BuiltinFiles/P1')
+            self.assertEqual(source.package_name, 'P1')
+            self.assertEqual(source.package_version, 'V202612012102')
+            self.assertEqual(manifest.file_version, FILE_VERSION_2X)
+            self.assertEqual(manifest.style_name, 'HashName')
+            self.assertEqual(len(manifest.bundles), 9386)
+            self.assertEqual(len(manifest.assets), 19561)
+            bundle = manifest.bundle_by_name()[
+                'p1_assets_gameassets_aa_asset_assembly_aot_assembly-csharp-firstpass_dll.bundle']
+            self.assertEqual(bundle.file_name, '6994bf29e22d3b720151bc81a72d7101.bundle')
+            self.assertTrue(source.exists(bundle.file_name))
+
+    def test_remap_uses_detected_package_dir(self):
+        entries = diff.list_zip_entries(USER_APK)
+        remapped, error, package_dir = diff.remap_yoo_entries(entries, USER_APK)
+        self.assertEqual(error, '')
+        self.assertEqual(package_dir, 'assets/BuiltinFiles/P1')
+        self.assertEqual(len(remapped), len(entries))
+        self.assertIn(
+            'assets/BuiltinFiles/P1/'
+            'p1_assets_gameassets_aa_asset_assembly_aot_assembly-csharp-firstpass_dll.bundle',
+            remapped)
+        self.assertNotIn(
+            'assets/BuiltinFiles/P1/6994bf29e22d3b720151bc81a72d7101.bundle', remapped)
 
 
 @unittest.skipUnless(os.path.isfile(AAB_QA) and os.path.isfile(AAB_DEV),
