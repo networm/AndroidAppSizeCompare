@@ -3,6 +3,7 @@
 
 from __future__ import print_function
 
+import gzip
 import os
 import sys
 import tempfile
@@ -15,6 +16,7 @@ if _ROOT not in sys.path:
 
 from libs import aab_size_diff as diff  # noqa: E402
 from libs.yooasset_manifest import (  # noqa: E402
+    FILE_VERSION_2X,
     STYLE_BUNDLE_NAME_HASH_NAME,
     STYLE_HASH_NAME,
     PackageAsset,
@@ -85,16 +87,18 @@ def _write_zip_utf8_without_flag(path, files):
         zipfile.ZipInfo._encodeFilenameFlags = original
 
 
-def _write_aab(path, manifest, extra=None):
+def _write_aab(path, manifest, extra=None, folder='yoo', compress_manifest=False):
     payload = serialize_manifest(manifest)
+    if compress_manifest:
+        payload = gzip.compress(payload, mtime=0)
     files = {
         'base/assets/bin/Data/data.unity3d': b'unity-data-xxxxxxxx',
-        'base/assets/yoo/{0}/{0}.version'.format(manifest.package_name):
+        'base/assets/{0}/{1}/{1}.version'.format(folder, manifest.package_name):
             manifest.package_version.encode('utf-8'),
-        'base/assets/yoo/{0}/{0}_{1}.bytes'.format(
-            manifest.package_name, manifest.package_version): payload,
+        'base/assets/{0}/{1}/{1}_{2}.bytes'.format(
+            folder, manifest.package_name, manifest.package_version): payload,
     }
-    root = 'base/assets/yoo/{0}/'.format(manifest.package_name)
+    root = 'base/assets/{0}/{1}/'.format(folder, manifest.package_name)
     for bundle in manifest.bundles:
         files[root + bundle.file_name] = ('body-' + bundle.bundle_name).encode('utf-8')
     files.update(extra or {})
@@ -230,6 +234,62 @@ class YooRemapTests(unittest.TestCase):
             self.assertEqual(
                 mapped_dir.old.raw,
                 sum(child.old.raw for child in mapped_dir.children.values()))
+
+    def test_remap_with_custom_yoo_folder(self):
+        with tempfile.TemporaryDirectory() as temp:
+            old_aab = os.path.join(temp, 'old.aab')
+            new_aab = os.path.join(temp, 'new.aab')
+            _write_aab(old_aab, _manifest(STYLE_HASH_NAME, '2026-01-01-00-00-00', 100),
+                       folder='yooasset')
+            _write_aab(new_aab, _manifest(STYLE_BUNDLE_NAME_HASH_NAME, '2026-02-02-00-00-00', 120),
+                       folder='yooasset')
+            root, summary = diff.compare_archives(old_aab, new_aab, remap_yoo=True)
+            self.assertTrue(summary.yoo_remapped)
+            self.assertEqual(summary.yoo_package_dir_old, 'base/assets/yooasset/DefaultPackage')
+            self.assertEqual(summary.yoo_package_dir_new, 'base/assets/yooasset/DefaultPackage')
+            yoo_dir = root.children['base'].children['assets'].children['yooasset'].children['DefaultPackage']
+            self.assertIn('defaultpackage_configs.bundle', yoo_dir.children)
+            self.assertEqual(
+                yoo_dir.children['defaultpackage_configs.bundle'].status(), diff.STATUS_UNCHANGED)
+
+    def test_remap_legacy_manifest_format(self):
+        old_manifest = _manifest(STYLE_HASH_NAME, 'V202612012102', 100)
+        new_manifest = _manifest(STYLE_HASH_NAME, 'V202612012103', 120)
+        for manifest in (old_manifest, new_manifest):
+            manifest.file_version = FILE_VERSION_2X
+            manifest.package_name = 'P1'
+            for bundle in manifest.bundles:
+                bundle.file_crc = '02295769'
+        with tempfile.TemporaryDirectory() as temp:
+            old_apk = os.path.join(temp, 'old.apk')
+            new_apk = os.path.join(temp, 'new.apk')
+            _write_aab(old_apk, old_manifest, folder='BuiltinFiles', compress_manifest=True)
+            _write_aab(new_apk, new_manifest, folder='BuiltinFiles', compress_manifest=True)
+            root, summary = diff.compare_archives(old_apk, new_apk, remap_yoo=True)
+            self.assertTrue(summary.yoo_remapped)
+            self.assertEqual(summary.yoo_package_dir_old, 'base/assets/BuiltinFiles/P1')
+            self.assertEqual(summary.yoo_package_dir_new, 'base/assets/BuiltinFiles/P1')
+            yoo_dir = root.children['base'].children['assets'].children['BuiltinFiles'].children['P1']
+            self.assertIn('defaultpackage_configs.bundle', yoo_dir.children)
+            configs = yoo_dir.children['defaultpackage_configs.bundle']
+            self.assertTrue(configs.in_old and configs.in_new)
+            self.assertEqual(configs.status(), diff.STATUS_UNCHANGED)
+
+    def test_remap_reports_different_folder_names(self):
+        with tempfile.TemporaryDirectory() as temp:
+            old_aab = os.path.join(temp, 'old.aab')
+            new_aab = os.path.join(temp, 'new.aab')
+            _write_aab(old_aab, _manifest(STYLE_HASH_NAME, '2026-01-01-00-00-00', 100),
+                       folder='yoo')
+            _write_aab(new_aab, _manifest(STYLE_HASH_NAME, '2026-02-02-00-00-00', 100),
+                       folder='yooasset')
+            root, summary = diff.compare_archives(old_aab, new_aab, remap_yoo=True)
+            self.assertTrue(summary.yoo_remapped)
+            self.assertEqual(summary.yoo_package_dir_old, 'base/assets/yoo/DefaultPackage')
+            self.assertEqual(summary.yoo_package_dir_new, 'base/assets/yooasset/DefaultPackage')
+            assets_node = root.children['base'].children['assets']
+            self.assertIn('yoo', assets_node.children)
+            self.assertIn('yooasset', assets_node.children)
 
     def test_chinese_bundle_name_remaps_from_garbled_zip(self):
         bundle_name = 'defaultpackage_share_assets_gamemain_art_houyuan_背景光.bundle'
